@@ -387,7 +387,7 @@ body {
     loginButton.textContent = "Entrando...";
     try {
       validar(nick, senha);
-      const credential = await signInWithEmailAndPassword(null, emailInterno(nick), senha);
+      const credential = await signInWithEmailAndPassword(emailInterno(nick), senha);
       await verificarBan(credential.user.uid, nick);
       await concluirLogin(credential.user, nick);
     } catch (error) {
@@ -397,7 +397,7 @@ body {
         try {
           const legacy = await get(ref(db, "users/" + nick));
           if (legacy.exists() && legacy.val()?.senha === senha) {
-            const credential = await createUserWithEmailAndPassword(null, emailInterno(nick), senha);
+            const credential = await createUserWithEmailAndPassword(emailInterno(nick), senha);
             await updateProfile(credential.user, { displayName: nick });
             await set(ref(db, "accountData/" + credential.user.uid), {
               username: nick,
@@ -439,7 +439,7 @@ body {
     createButton.textContent = "Criando...";
     try {
       validar(nick, senha);
-      const credential = await createUserWithEmailAndPassword(null, emailInterno(nick), senha);
+      const credential = await createUserWithEmailAndPassword(emailInterno(nick), senha);
       await updateProfile(credential.user, { displayName: nick });
       await set(ref(db, "accountData/" + credential.user.uid), {
         username: nick,
