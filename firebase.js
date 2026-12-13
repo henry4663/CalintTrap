@@ -20,13 +20,15 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 const firebaseConfig = {
-    apiKey: "AIzaSyDX8URTIoGsagCpTpOYXUthhsyAz6AbrFc",
-    authDomain: "goblox-61b88.firebaseapp.com",
-    databaseURL: "https://goblox-61b88-default-rtdb.firebaseio.com",
-    projectId: "goblox-61b88",
-    storageBucket: "goblox-61b88.firebasestorage.app",
-    messagingSenderId: "112050040041",
-    appId: "1:112050040041:web:1777dcc3fd0909d5655478"
+  apiKey: "AIzaSyDX8URTIoGsagCpTpOYXUthhsyAz6AbrFc",
+  authDomain: "goblox-61b88.firebaseapp.com",
+  databaseURL: "https://goblox-61b88-default-rtdb.firebaseio.com",
+  projectId: "goblox-61b88",
+  storageBucket: "goblox-61b88.firebasestorage.app",
+  messagingSenderId: "112050040041",
+  appId: "1:112050040041:web:4ed025050dd2259e655478",
+  measurementId: "G-8DXY1QTSCL"
+
 };
 
 function hasValidFirebaseConfig(config) {
