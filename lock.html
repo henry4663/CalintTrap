@@ -399,12 +399,6 @@ body {
           if (legacy.exists() && legacy.val()?.senha === senha) {
             const credential = await createUserWithEmailAndPassword(emailInterno(nick), senha);
             await updateProfile(credential.user, { displayName: nick });
-            await set(ref(db, "accountData/" + credential.user.uid), {
-              username: nick,
-              localData: {},
-              migratedAt: Date.now(),
-              updatedAt: Date.now()
-            });
             await concluirLogin(credential.user, nick);
             return;
           }
@@ -441,15 +435,6 @@ body {
       validar(nick, senha);
       const credential = await createUserWithEmailAndPassword(emailInterno(nick), senha);
       await updateProfile(credential.user, { displayName: nick });
-      await set(ref(db, "accountData/" + credential.user.uid), {
-        username: nick,
-        localData: {
-          ["goblox_fbux_" + nick]: "500",
-          ["goblox_moedas_" + nick]: "200"
-        },
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      });
       localStorage.setItem("goblox_fbux_" + nick, "500");
       localStorage.setItem("goblox_moedas_" + nick, "200");
       alert("Conta criada! Você pode usar o mesmo nickname e senha em outro dispositivo.");
