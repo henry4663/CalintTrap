@@ -273,172 +273,206 @@ body {
 </script>
 
 <script type="module">
-  import { db, ref, get, set, onValue } from "./firebase.js";
+  import {
+    db, ref, get, set,
+    createUserWithEmailAndPassword,
+    signInWithEmailAndPassword,
+    updateProfile
+  } from "./firebase.js";
 
-  // Mostrar / Ocultar Senha
-  document.getElementById("btnEye").addEventListener("click", () => {
-    const p = document.getElementById("password");
-    p.type = p.type === "password" ? "text" : "password";
-  });
+  const $ = (id) => document.getElementById(id);
+  const loginForm = $("loginForm");
+  const loginButton = document.querySelector(".login-button");
+  const createButton = $("btnCriarDireto");
+  const status = $("recoveryStatus");
 
-  // Função para ir pro lobby
-  function entrarNoLobby(nick) {
+  // O jogador usa nickname. Este endereço interno nunca é mostrado nem precisa existir.
+  function emailInterno(nick) {
+    return nick.trim().toLowerCase() + "@accounts.goblox.invalid";
+  }
+
+  function validar(nick, senha) {
+    if (!/^[a-zA-Z0-9_]{3,20}$/.test(nick)) {
+      throw new Error("O nickname deve ter de 3 a 20 caracteres: letras, números ou _.");
+    }
+    if (!senha || senha.length < 6) {
+      throw new Error("A senha precisa ter pelo menos 6 caracteres.");
+    }
+  }
+
+  function salvarSessao(nick, uid) {
     localStorage.setItem("goblox_player_nick", nick);
     localStorage.setItem("goblox_logged_user", nick);
+    localStorage.setItem("goblox_auth_uid", uid);
+  }
+
+  // Somente dados locais do Goblox. Nunca envia senhas ou dados de sessão.
+  function coletarDadosLocais() {
+    const dados = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith("goblox_")) continue;
+      if (["goblox_player_nick", "goblox_logged_user", "goblox_auth_uid"].includes(key)) continue;
+      if (/senha|password|token|session/i.test(key)) continue;
+      dados[key] = localStorage.getItem(key);
+    }
+    return dados;
+  }
+
+  async function sincronizarDados(uid, nick) {
+    if (!db) throw new Error("Firebase Database não inicializado.");
+    const cloudRef = ref(db, "accountData/" + uid);
+    const snap = await get(cloudRef);
+    if (snap.exists()) {
+      const cloud = snap.val() || {};
+      const dados = cloud.localData || {};
+      // A cópia da nuvem restaura os dados neste dispositivo.
+      for (const [key, value] of Object.entries(dados)) {
+        if (key.startsWith("goblox_") &&
+            !["goblox_player_nick", "goblox_logged_user", "goblox_auth_uid"].includes(key) &&
+            !/senha|password|token|session/i.test(key)) {
+          localStorage.setItem(key, String(value));
+        }
+      }
+    }
+    // Mantém uma cópia dos dados locais na nuvem para o próximo dispositivo.
+    await set(cloudRef, {
+      username: nick,
+      localData: coletarDadosLocais(),
+      updatedAt: Date.now()
+    });
+  }
+
+  async function verificarBan(uid, nick) {
+    // A consulta de ban antigo pode não estar liberada pelas regras atuais.
+    // Não bloqueia um login válido quando esse dado não está acessível.
+    try {
+      const key = encodeURIComponent(String(nick).trim().toLowerCase()).replace(/\./g, "%2E");
+      const snap = await get(ref(db, "profiles/" + key + "/ban"));
+      if (!snap.exists()) return;
+      const ban = snap.val();
+      const active = ban && ban.active && (ban.permanent || Number(ban.until) > Date.now());
+      if (active) {
+        throw new Error("Conta suspensa. Motivo: " + (ban.reason || "Não informado"));
+      }
+    } catch (error) {
+      if (error.message && error.message.startsWith("Conta suspensa.")) throw error;
+      console.warn("Não foi possível consultar o banimento antigo:", error);
+    }
+  }
+
+  async function concluirLogin(user, nick) {
+    salvarSessao(nick, user.uid);
+    try {
+      await sincronizarDados(user.uid, nick);
+    } catch (error) {
+      console.error("Sincronização Firebase:", error);
+      alert("Login realizado, mas a sincronização na nuvem foi bloqueada (" +
+        (error.code || error.message) +
+        "). Configure as regras de accountData no Realtime Database para permitir acesso somente ao próprio usuário.");
+    }
     window.location.href = "lobby.html";
   }
 
-  // Ação do Formulário (Entrar ou Criar automaticamente se não existir)
-  document.getElementById("loginForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const user = document.getElementById("username").value.trim();
-    const pass = document.getElementById("password").value;
+  $("btnEye").addEventListener("click", () => {
+    const p = $("password");
+    p.type = p.type === "password" ? "text" : "password";
+  });
 
-    if (!/^[a-zA-Z0-9_]{3,20}$/.test(user) || !pass) {
-      alert("Usuário: 3 a 20 caracteres (letras, números e _). Preencha a senha.");
-      return;
-    }
-
-    const button = document.querySelector(".login-button");
-    button.disabled = true;
-    button.textContent = "Entrando...";
+  loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const nick = $("username").value.trim();
+    const senha = $("password").value;
+    loginButton.disabled = true;
+    loginButton.textContent = "Entrando...";
     try {
-      if (!db) throw new Error("Firebase não inicializado. Confira firebase.js e as permissões do banco.");
-      const userRef = ref(db, `users/${user}`);
-      const snap = await get(userRef);
-
-      if (!snap.exists()) {
-        alert("Essa conta não existe. Use 'Criar nova conta'.");
-        return;
+      validar(nick, senha);
+      const credential = await signInWithEmailAndPassword(null, emailInterno(nick), senha);
+      await verificarBan(credential.user.uid, nick);
+      await concluirLogin(credential.user, nick);
+    } catch (error) {
+      // Compatibilidade: tenta migrar uma conta antiga somente se o Firebase ainda
+      // permitir ler o registro legado. A senha antiga nunca é enviada de volta à nuvem.
+      if (error.code === "auth/user-not-found" || error.code === "auth/invalid-credential") {
+        try {
+          const legacy = await get(ref(db, "users/" + nick));
+          if (legacy.exists() && legacy.val()?.senha === senha) {
+            const credential = await createUserWithEmailAndPassword(null, emailInterno(nick), senha);
+            await updateProfile(credential.user, { displayName: nick });
+            await set(ref(db, "accountData/" + credential.user.uid), {
+              username: nick,
+              localData: {},
+              migratedAt: Date.now(),
+              updatedAt: Date.now()
+            });
+            await concluirLogin(credential.user, nick);
+            return;
+          }
+        } catch (migrationError) {
+          console.error("Migração da conta antiga:", migrationError);
+          alert("Não foi possível migrar essa conta antiga. O Firebase bloqueou a leitura do cadastro antigo ou a autenticação ainda não está ativada. Código: " +
+            (migrationError.code || migrationError.message));
+          return;
+        }
       }
-
-      const dados = snap.val();
-      if (!dados || dados.senha !== pass) {
-        alert("Senha incorreta!");
-        return;
-      }
-      entrarNoLobby(user);
-    } catch (err) {
-      console.error("Erro no login:", err);
-      alert("Não foi possível entrar: " + (err.code || err.message || "erro desconhecido"));
+      console.error("Erro no login:", error);
+      const messages = {
+        "auth/invalid-credential": "Nickname ou senha incorretos.",
+        "auth/user-not-found": "Conta não encontrada. Crie uma conta ou migre a conta antiga.",
+        "auth/wrong-password": "Senha incorreta.",
+        "auth/too-many-requests": "Muitas tentativas. Aguarde um pouco.",
+        "auth/operation-not-allowed": "Ative E-mail/senha em Firebase → Authentication → Sign-in method.",
+        "auth/email-already-in-use": "Esse nickname já está cadastrado.",
+        "PERMISSION_DENIED": "O Firebase bloqueou o acesso. Confira as regras do Realtime Database."
+      };
+      alert(messages[error.code] || ("Não foi possível entrar: " + (error.code || error.message)));
     } finally {
-      button.disabled = false;
-      button.textContent = "Entrar";
+      loginButton.disabled = false;
+      loginButton.textContent = "Entrar";
     }
   });
 
-  // Botão rápido de criar conta
-  document.getElementById("btnCriarDireto").addEventListener("click", async () => {
-    const user = document.getElementById("username").value.trim();
-    const pass = document.getElementById("password").value;
-
-    if (!/^[a-zA-Z0-9_]{3,20}$/.test(user) || pass.length < 6) {
-      alert("Use um usuário de 3 a 20 caracteres (letras, números e _) e senha com pelo menos 6 caracteres.");
-      return;
-    }
-
-    const button = document.getElementById("btnCriarDireto");
-    button.style.pointerEvents = "none";
-    button.textContent = "Criando...";
+  createButton.addEventListener("click", async () => {
+    const nick = $("username").value.trim();
+    const senha = $("password").value;
+    createButton.style.pointerEvents = "none";
+    createButton.textContent = "Criando...";
     try {
-      if (!db) throw new Error("Firebase não inicializado.");
-      const userRef = ref(db, `users/${user}`);
-      const snap = await get(userRef);
-
-      if (snap.exists()) {
-        alert("Este usuário já existe! Podes apenas clicar em Entrar.");
-        return;
-      }
-
-      await set(userRef, {
-        senha: pass,
-        fbux: 500,
-        moedas: 200,
-        criadoEm: Date.now()
+      validar(nick, senha);
+      const credential = await createUserWithEmailAndPassword(null, emailInterno(nick), senha);
+      await updateProfile(credential.user, { displayName: nick });
+      await set(ref(db, "accountData/" + credential.user.uid), {
+        username: nick,
+        localData: {
+          ["goblox_fbux_" + nick]: "500",
+          ["goblox_moedas_" + nick]: "200"
+        },
+        createdAt: Date.now(),
+        updatedAt: Date.now()
       });
-
-      alert("Conta criada com sucesso!");
-      entrarNoLobby(user);
-    } catch (err) {
-      console.error("Erro ao criar conta:", err);
-      alert("Não foi possível criar a conta: " + (err.code || err.message || "erro desconhecido"));
+      localStorage.setItem("goblox_fbux_" + nick, "500");
+      localStorage.setItem("goblox_moedas_" + nick, "200");
+      alert("Conta criada! Você pode usar o mesmo nickname e senha em outro dispositivo.");
+      await concluirLogin(credential.user, nick);
+    } catch (error) {
+      console.error("Erro ao criar conta:", error);
+      const messages = {
+        "auth/operation-not-allowed": "Ative E-mail/senha em Firebase → Authentication → Sign-in method.",
+        "auth/email-already-in-use": "Esse nickname já existe. Clique em Entrar.",
+        "auth/weak-password": "Use uma senha com pelo menos 6 caracteres."
+      };
+      alert(messages[error.code] || ("Não foi possível criar a conta: " + (error.code || error.message)));
     } finally {
-      button.style.pointerEvents = "";
-      button.textContent = "Criar nova conta";
+      createButton.style.pointerEvents = "";
+      createButton.textContent = "Criar nova conta";
     }
   });
 
-  const recoveryBox=document.getElementById("recoveryBox");
-  const recoveryStatus=document.getElementById("recoveryStatus");
-  const resetArea=document.getElementById("resetArea");
-  let recoveryKey="", recoveryUsername="", recoveryTimer=null;
-  function watchRecovery(username){
-    recoveryUsername=username;
-    recoveryKey=username.toLowerCase();
-    onValue(ref(db,"recoveryAccess/"+recoveryKey),snap=>{
-      const grant=snap.exists()?snap.val():null;
-      if(!grant||grant.username!==username||Number(grant.expiresAt)<=Date.now()){
-        resetArea.style.display="none"; if(grant) recoveryStatus.textContent="A autorização expirou. Solicite novamente."; return;
-      }
-      resetArea.style.display="block"; clearInterval(recoveryTimer);
-      const tick=()=>{const left=Math.max(0,Math.ceil((Number(grant.expiresAt)-Date.now())/1000));document.getElementById("resetCountdown").textContent="Tempo para trocar a senha: "+left+"s";if(!left){clearInterval(recoveryTimer);resetArea.style.display="none";recoveryStatus.textContent="Tempo encerrado. Faça uma nova solicitação.";}};
-      tick();recoveryTimer=setInterval(tick,200);
-    },error=>{
-      console.error("Falha ao acompanhar autorização:",error);
-      recoveryStatus.textContent="Não foi possível acompanhar a aprovação: "+(error.code||error.message);
-    });
-  }
-  document.getElementById("sendRecovery").addEventListener("click",async()=>{
-    const username=document.getElementById("recoveryUser").value.trim();
-    if(!/^[a-zA-Z0-9_]{3,20}$/.test(username)){recoveryStatus.textContent="Nickname inválido.";return;}
-    const button=document.getElementById("sendRecovery");button.disabled=true;
-    try{
-      const account=await get(ref(db,"users/"+username));
-      if(!account.exists()){recoveryStatus.textContent="Conta não encontrada. Confira o nickname.";return;}
-      const key=username.toLowerCase();
-      await set(ref(db,"recoveryRequests/"+key),{username,status:"pending",requestedAt:Date.now()});
-      recoveryStatus.textContent="Pedido enviado! Abra ADM → Recuperação para aprovar. Esta tela avisará quando liberar.";
-      watchRecovery(username);
-    }catch(err){
-      console.error("Falha na recuperação:",err);
-      recoveryStatus.textContent="Falha: "+(err.code||err.message||"erro desconhecido")+". Verifique as permissões do Firebase.";
-    }finally{button.disabled=false;}
-  });
-  document.getElementById("saveRecoveryPassword").addEventListener("click",async()=>{
-    const password=document.getElementById("newRecoveryPassword").value;
-    if(password.length<6){recoveryStatus.textContent="A nova senha precisa ter pelo menos 6 caracteres.";return;}
-    if(password!==password.trim()){recoveryStatus.textContent="A senha não pode começar ou terminar com espaços.";return;}
-    if(!recoveryUsername||!recoveryKey){recoveryStatus.textContent="Peça a recuperação novamente antes de salvar.";return;}
-    const button=document.getElementById("saveRecoveryPassword");
-    button.disabled=true;
-    button.textContent="Salvando senha...";
-    try{
-      const accessRef=ref(db,"recoveryAccess/"+recoveryKey);
-      const grantSnap=await get(accessRef);
-      const grant=grantSnap.exists()?grantSnap.val():null;
-      if(!grant||grant.username!==recoveryUsername||Number(grant.expiresAt)<=Date.now()){
-        throw new Error("A autorização de 10 segundos expirou. Solicite outra liberação no ADM.");
-      }
-      const passwordRef=ref(db,"users/"+recoveryUsername+"/senha");
-      await set(passwordRef,password);
-      const verifySnap=await get(passwordRef);
-      if(!verifySnap.exists()||verifySnap.val()!==password){
-        throw new Error("O Firebase não confirmou a gravação da nova senha.");
-      }
-      await set(ref(db,"recoveryRequests/"+recoveryKey+"/status"),"completed");
-      await set(accessRef,null);
-      recoveryStatus.textContent="SENHA ALTERADA E CONFIRMADA. Agora entre usando a nova senha.";
-      resetArea.style.display="none";
-      document.getElementById("username").value=recoveryUsername;
-      document.getElementById("password").value="";
-      document.getElementById("newRecoveryPassword").value="";
-    }catch(err){
-      console.error("Falha ao trocar a senha:",err);
-      recoveryStatus.textContent="NÃO FOI POSSÍVEL ALTERAR: "+(err.code||err.message||"erro desconhecido");
-    }finally{
-      button.disabled=false;
-      button.textContent="Salvar nova senha";
-    }
+  $("btnRecuperar").addEventListener("click", (event) => {
+    event.preventDefault();
+    $("recoveryBox").style.display = "block";
+    $("recoveryBox").scrollIntoView({ behavior: "smooth", block: "center" });
+    $("recoveryStatus").textContent = "A recuperação por nickname será ligada à autenticação segura numa próxima etapa.";
   });
 </script>
 
